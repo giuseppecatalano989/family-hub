@@ -15,6 +15,7 @@ test('a member links a bank in read-only mode, sees the family balance and impor
   const dialog = page.getByRole('dialog'); await dialog.getByLabel('Cerca la tua banca').fill('intesa');
   await dialog.getByRole('listbox', { name: 'Banca' }).selectOption('Intesa Sanpaolo');
   await expect(dialog.getByRole('radio', { name: /Saldo e movimenti/ })).toBeChecked();
+  await expect(dialog.getByRole('note')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Continua sul sito della banca' }).click();
   await expect(page.getByRole('alert')).toContainText('Conto collegato');
   await expect(page).toHaveURL(/\/#bank$/);
@@ -71,4 +72,18 @@ test('a member links a bank in read-only mode, sees the family balance and impor
   await expect(page.getByRole('heading', { name: 'Nessun conto collegato' })).toBeVisible();
   await go(page, 'Uscite'); await expect(page.locator('.transaction-row', { hasText: 'Esselunga' })).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test('on iPhone the Home screen app asks to link the bank from Safari', async ({ page }, info) => {
+  test.skip(info.project.name !== 'mobile', 'Solo iPhone');
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true, configurable: true }));
+  await page.goto('/');
+  await page.getByLabel('Il tuo nome').fill('Giuseppe'); await page.getByLabel('Email', { exact: true }).fill(`bank-home-${Date.now()}@example.test`); await page.getByLabel('Password', { exact: true }).fill('test-password-123'); await page.getByLabel('Nome del vostro spazio').fill('Famiglia app'); await page.getByRole('button', { name: 'Entra a casa' }).click();
+  await go(page, 'Impostazioni');
+  await page.getByRole('button', { name: 'Collega una banca' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('note')).toContainText('Completa il collegamento in Safari');
+  await expect(dialog.getByRole('note')).toContainText('127.0.0.1:3100');
+  await expect(dialog.getByRole('button', { name: 'Continua comunque' })).toBeVisible();
+  await page.screenshot({ path: info.outputPath('collega-da-safari.png') });
 });

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Landmark, Plus, ShieldCheck, AlertCircle, X, Unlink } from 'lucide-react';
 import { Empty, Modal, SectionHeading } from './components';
 import { api } from './api';
+import { iosHomeScreenApp } from './push';
 import { readableDate } from './finance';
 import type { BankAccount, FamilyState } from './types';
 import type { Page } from './pages';
@@ -59,6 +60,9 @@ function ConnectDialog({ initial, onClose }: { initial: { bank?: string; country
   const [selected, setSelected] = useState(initial.bank || '');
   const [visibility, setVisibility] = useState<BankAccount['visibility']>(initial.visibility || 'shared');
   const [pending, setPending] = useState(false); const [error, setError] = useState('');
+  // Banks that confirm in their own app send the browser back to Safari, which
+  // lacks the sessions opened inside the Home screen app: the link cannot finish.
+  const [homeApp] = useState(iosHomeScreenApp);
   useEffect(() => { let alive = true; setBanks(null); setError(''); api<{ banks: { name: string }[] }>(`/bank/banks?country=${country}`).then(r => { if (alive) setBanks(r.banks); }).catch(e => { if (alive) setError((e as Error).message); }); return () => { alive = false; }; }, [country]);
   const filtered = useMemo(() => (banks || []).filter(b => b.name.toLocaleLowerCase('it').includes(search.trim().toLocaleLowerCase('it'))).slice(0, 80), [banks, search]);
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -67,6 +71,7 @@ function ConnectDialog({ initial, onClose }: { initial: { bank?: string; country
     catch (e) { setError((e as Error).message); setPending(false); }
   }
   return <Modal title={initial.bank ? 'Rinnova il collegamento' : 'Collega una banca'} subtitle="Accesso in sola lettura a saldo e movimenti." onClose={onClose}><form onSubmit={e => void submit(e)}>
+    {homeApp && <div className="bank-browser-note" role="note"><AlertCircle size={18} /><p><strong>Completa il collegamento in Safari.</strong> Dall’app aggiunta alla schermata Home il collegamento non può concludersi: se confermi nell’app della banca, l’iPhone torna in Safari e la richiesta risulta scaduta. Apri <span>{window.location.host}</span> in Safari, accedi e collega la banca da Impostazioni → Conti bancari. Poi puoi tornare a usare l’app.</p></div>}
     <label>Paese della banca<select value={country} onChange={e => { setCountry(e.target.value); setSelected(''); }}>{countries.map(([code, name]) => <option key={code} value={code}>{name}</option>)}</select></label>
     <p className="form-hint">Alcune banche online, come Trade Republic o N26, compaiono sotto il paese della loro sede.</p>
     <label>Cerca la tua banca<input value={search} onChange={e => setSearch(e.target.value)} placeholder="Ad esempio: Intesa Sanpaolo" autoComplete="off" /></label>
@@ -77,6 +82,6 @@ function ConnectDialog({ initial, onClose }: { initial: { bank?: string; country
     </fieldset>
     <p className="form-hint">Verrai indirizzato al sito della banca per autorizzare la sola lettura. Family Hub non riceve le tue credenziali e non può disporre pagamenti. Il consenso dura fino a 180 giorni, poi va rinnovato.</p>
     {error && <div className="form-error" role="alert">{error}</div>}
-    <div className="modal-footer"><button type="button" className="button secondary" disabled={pending} onClick={onClose}>Annulla</button><button className="button primary" disabled={pending || !selected}>{pending ? 'Apertura della banca…' : 'Continua sul sito della banca'}</button></div>
+    <div className="modal-footer"><button type="button" className="button secondary" disabled={pending} onClick={onClose}>Annulla</button><button className="button primary" disabled={pending || !selected}>{pending ? 'Apertura della banca…' : homeApp ? 'Continua comunque' : 'Continua sul sito della banca'}</button></div>
   </form></Modal>;
 }
