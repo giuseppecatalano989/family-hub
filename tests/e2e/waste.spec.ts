@@ -1,11 +1,11 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 async function goTo(page: Page, name: string) {
   await page.getByRole('navigation').waitFor({state:'attached'});
   if(await page.getByRole('button',{name:'Apri menu'}).isVisible())await page.getByRole('button',{name:'Apri menu'}).click();
   await page.getByRole('navigation').getByRole('button',{name,exact:true}).click();
 }
 const go = (page: Page) => goTo(page, 'Conferimento rifiuti');
-test('a family configures waste days and plans shared calendar events on desktop and mobile',async({page},info)=>{
+test('a family configures waste days and plans shared calendar events on desktop and mobile',async({page,context},info)=>{
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('/');
   await page.getByLabel('Il tuo nome').fill('Giuseppe');await page.getByLabel('Email',{exact:true}).fill(`waste-${info.project.name}-${Date.now()}@example.test`);await page.getByLabel('Password',{exact:true}).fill('test-password-123');await page.getByLabel('Nome del vostro spazio').fill('Famiglia rifiuti');await page.getByRole('button',{name:'Entra a casa'}).click();
   await go(page);await expect(page.getByRole('heading',{name:'Ogni rifiuto, nel giorno giusto.'})).toBeVisible();
@@ -34,11 +34,13 @@ test('a family configures waste days and plans shared calendar events on desktop
   await page.reload();await expect(page.getByRole('region',{name:'Programma del giorno'})).toContainText('Visita dal pediatra');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:info.outputPath('calendario.png'),fullPage:true});
   await page.getByRole('button',{name:'Elimina evento Calcetto'}).click();await page.getByRole('dialog').getByRole('button',{name:'Solo questo evento'}).click();await expect(page.getByRole('region',{name:'Programma del giorno'}).locator('.calendar-event')).toHaveCount(1);await expect(page.getByRole('region',{name:'Prossimi eventi'})).toContainText('Calcetto');
-  await goTo(page,'Panoramica');await expect(page.getByRole('main').getByRole('button',{name:'Calendario',exact:true})).toContainText('Oggi: Visita dal pediatra');expect(errors).toEqual([]);
+  await goTo(page,'Panoramica');await expect(page.getByRole('main').getByRole('button',{name:'Calendario',exact:true})).toContainText('Oggi: Visita dal pediatra');
+  await placeSearchModes(page,context);expect(errors).toEqual([]);
 });
 
-// One account tries every geolocation mode, keeping the suite under the sign-in limit.
-test('calendar place search with geolocation nearby, denied or unavailable', async ({ page, context }, info) => {
+// Place search with geolocation nearby, denied or unavailable; run by the calendar test's
+// family, since every new account counts towards the sign-in limit shared by the suite.
+async function placeSearchModes(page: Page, context: BrowserContext) {
   await context.grantPermissions(['geolocation']);
   await context.setGeolocation({ latitude: 41.89, longitude: 12.49 });
   // After a reload the page sees the mode saved in sessionStorage; without one it keeps the real geolocation.
@@ -50,12 +52,6 @@ test('calendar place search with geolocation nearby, denied or unavailable', asy
       clearWatch() {},
     } });
   });
-  await page.goto('/');
-  await page.getByLabel('Il tuo nome').fill('Verifica luoghi');
-  await page.getByLabel('Email', { exact: true }).fill(`places-${info.project.name}-${Date.now()}@example.test`);
-  await page.getByLabel('Password', { exact: true }).fill('test-password-123');
-  await page.getByLabel('Nome del vostro spazio').fill('Verifica luoghi');
-  await page.getByRole('button', { name: 'Entra a casa' }).click();
   for (const mode of ['nearby', 'denied', 'unavailable'] as const) {
     if (mode !== 'nearby') {
       await page.evaluate(mode => sessionStorage.setItem('e2e-geolocation', mode), mode);
@@ -86,4 +82,4 @@ test('calendar place search with geolocation nearby, denied or unavailable', asy
     await expect(dialog.getByLabel('Luogo')).toHaveValue(/Studio Bianchi/);
     page.off('request', record);
   }
-});
+}
