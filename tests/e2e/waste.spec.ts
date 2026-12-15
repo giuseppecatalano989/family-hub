@@ -37,32 +37,38 @@ test('a family configures waste days and plans shared calendar events on desktop
   await goTo(page,'Panoramica');await expect(page.getByRole('main').getByRole('button',{name:'Calendario',exact:true})).toContainText('Oggi: Visita dal pediatra');expect(errors).toEqual([]);
 });
 
-for (const mode of ['nearby', 'denied', 'unavailable'] as const) {
-  test(`calendar place search with geolocation ${mode}`, async ({ page, context }, info) => {
-    if (mode === 'nearby') {
-      await context.grantPermissions(['geolocation']);
-      await context.setGeolocation({ latitude: 41.89, longitude: 12.49 });
-    } else {
-      await page.addInitScript(mode => {
-        Object.defineProperty(navigator, 'geolocation', { configurable: true, value: mode === 'unavailable' ? undefined : {
-          watchPosition(_ok: unknown, fail: (error: { code: number }) => void) { setTimeout(() => fail({ code: 1 }), 0); return 1; },
-          clearWatch() {},
-        } });
-      }, mode);
+// One account tries every geolocation mode, keeping the suite under the sign-in limit.
+test('calendar place search with geolocation nearby, denied or unavailable', async ({ page, context }, info) => {
+  await context.grantPermissions(['geolocation']);
+  await context.setGeolocation({ latitude: 41.89, longitude: 12.49 });
+  // After a reload the page sees the mode saved in sessionStorage; without one it keeps the real geolocation.
+  await page.addInitScript(() => {
+    const mode = sessionStorage.getItem('e2e-geolocation');
+    if (!mode) return;
+    Object.defineProperty(navigator, 'geolocation', { configurable: true, value: mode === 'unavailable' ? undefined : {
+      watchPosition(_ok: unknown, fail: (error: { code: number }) => void) { setTimeout(() => fail({ code: 1 }), 0); return 1; },
+      clearWatch() {},
+    } });
+  });
+  await page.goto('/');
+  await page.getByLabel('Il tuo nome').fill('Verifica luoghi');
+  await page.getByLabel('Email', { exact: true }).fill(`places-${info.project.name}-${Date.now()}@example.test`);
+  await page.getByLabel('Password', { exact: true }).fill('test-password-123');
+  await page.getByLabel('Nome del vostro spazio').fill('Verifica luoghi');
+  await page.getByRole('button', { name: 'Entra a casa' }).click();
+  for (const mode of ['nearby', 'denied', 'unavailable'] as const) {
+    if (mode !== 'nearby') {
+      await page.evaluate(mode => sessionStorage.setItem('e2e-geolocation', mode), mode);
+      await page.reload();
     }
-    await page.goto('/');
-    await page.getByLabel('Il tuo nome').fill('Verifica luoghi');
-    await page.getByLabel('Email', { exact: true }).fill(`places-${mode}-${info.project.name}-${Date.now()}@example.test`);
-    await page.getByLabel('Password', { exact: true }).fill('test-password-123');
-    await page.getByLabel('Nome del vostro spazio').fill('Verifica luoghi');
-    await page.getByRole('button', { name: 'Entra a casa' }).click();
     await goTo(page, 'Calendario');
     await page.getByRole('button', { name: 'Nuovo evento' }).click();
     const dialog = page.getByRole('dialog');
     const requests: { url: string; body: { location?: { latitude: number; longitude: number } } }[] = [];
-    page.on('request', request => {
+    const record = (request: import('@playwright/test').Request) => {
       if (new URL(request.url()).pathname === '/api/places') requests.push({ url: request.url(), body: request.postDataJSON() });
-    });
+    };
+    page.on('request', record);
     await dialog.getByLabel('Luogo').fill('S');
     const places = dialog.getByRole('listbox', { name: 'Luoghi suggeriti' });
     await expect(places.getByRole('option')).toHaveCount(2);
@@ -78,5 +84,6 @@ for (const mode of ['nearby', 'denied', 'unavailable'] as const) {
     expect(requests.every(r => !new URL(r.url).search)).toBe(true);
     await places.getByRole('option').first().click();
     await expect(dialog.getByLabel('Luogo')).toHaveValue(/Studio Bianchi/);
-  });
-}
+    page.off('request', record);
+  }
+});
