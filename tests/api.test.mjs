@@ -767,3 +767,20 @@ test('each month keeps the budget split in force when it closed', async () => {
   assert.deepEqual(split(await state(owner, '2026-09')), before);
   assert.deepEqual((await state(owner, '2026-09')).categories.map(c => c.percentage), [3000, 1500, 1000, 500, 3000, 1000], 'categories carry the current split for editing');
 });
+
+test('credential requests are limited per address, 30 every 15 minutes by default', async () => {
+  const login = () => request('/auth/login', { method: 'POST', body: { email: 'nessuno@example.it', password: 'wrong-password' } });
+  for (let attempt = 0; attempt < 30; attempt++) assert.equal((await login()).status, 401);
+  const blocked = await login();
+  assert.equal(blocked.status, 429);
+  assert.equal((await blocked.json()).error, 'Troppi tentativi. Riprova tra 15 minuti.');
+  assert.throws(() => createApp({ dataDir, authAttempts: 0 }), /Limite dei tentativi/);
+  const looserDir = mkdtempSync(path.join(os.tmpdir(), 'casa-limit-'));
+  const looser = createApp({ dataDir: looserDir, authAttempts: 31 });
+  const other = looser.app.listen(0, '127.0.0.1'); await new Promise(resolve => other.once('listening', resolve));
+  try {
+    const attempt = () => fetch(`http://127.0.0.1:${other.address().port}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'Casa' }, body: JSON.stringify({ email: 'nessuno@example.it', password: 'wrong-password' }) });
+    for (let count = 0; count < 31; count++) assert.equal((await attempt()).status, 401);
+    assert.equal((await attempt()).status, 429);
+  } finally { await new Promise(resolve => other.close(resolve)); looser.close(); rmSync(looserDir, { recursive: true, force: true }); }
+});

@@ -75,7 +75,9 @@ function passwordMatches(password, stored) {
     const candidate = scryptSync(password, salt, 64);
     return timingSafeEqual(candidate, Buffer.from(key, 'hex'));
 }
-export function createApp({ dataDir, production = false, trustProxy = false, distDir, automaticBackups = false, backupDir, database, cloudBackups, cronSecret, resetMailer = resetEmailSender(), appUrl = DEFAULT_APP_URL, scheduleResetDelivery, bankProvider = enableBankingProvider(), bankRedirectUrl = process.env.ENABLE_BANKING_REDIRECT_URL || `${appUrl}/api/bank/callback`, clock, pushSender, scheduleBackground, advisorModel = anthropicAdvisor(), pantryModel = anthropicPantry(), assistantModel = anthropicAssistant(), placesProvider = googlePlaces() } = {}) {
+export function createApp({ dataDir, production = false, trustProxy = false, distDir, automaticBackups = false, backupDir, database, cloudBackups, cronSecret, resetMailer = resetEmailSender(), appUrl = DEFAULT_APP_URL, scheduleResetDelivery, bankProvider = enableBankingProvider(), bankRedirectUrl = process.env.ENABLE_BANKING_REDIRECT_URL || `${appUrl}/api/bank/callback`, clock, pushSender, scheduleBackground, advisorModel = anthropicAdvisor(), pantryModel = anthropicPantry(), assistantModel = anthropicAssistant(), placesProvider = googlePlaces(), authAttempts = 30 } = {}) {
+    // Credential requests allowed per address every 15 minutes on the local server.
+    if (!Number.isInteger(authAttempts) || authAttempts < 1) throw new Error('Limite dei tentativi di accesso non valido.');
     if (!dataDir)
         throw new Error('dataDir is required');
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -210,7 +212,7 @@ export function createApp({ dataDir, production = false, trustProxy = false, dis
         const entry = attempts.get(key) || { count: 0, start: stamp };
         entry.count++;
         attempts.set(key, entry);
-        if (entry.count > 30)
+        if (entry.count > authAttempts)
             return res.status(429).json({ error: 'Troppi tentativi. Riprova tra 15 minuti.' });
         next();
     });
