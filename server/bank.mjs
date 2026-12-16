@@ -300,6 +300,7 @@ export function installBank(app, { db, one, all, run, atomic, fail, getSession }
     }
     await run('DELETE FROM savings_destinations WHERE household_id = ? AND destination_key = ?', hid, `account:${accountId}`);
     await run('DELETE FROM bank_accounts WHERE id = ? AND household_id = ?', accountId, hid);
+    await forgetAnchors(hid);
   }
   // Cards linked before the IBAN rule are removed with what they imported.
   async function purgeCards(hid) {
@@ -396,7 +397,9 @@ export function installBank(app, { db, one, all, run, atomic, fail, getSession }
   }
   // Runs inside a transaction. Links movements to equal manual records within
   // three days, skips transfers between family accounts and files savings.
+  // Returns the salaries reconciled now, with their account and planned month.
   async function importPending(hid) {
+    const reconciled = [];
     const linked = new Map((await all('SELECT id, name, iban_hash, savings FROM bank_accounts WHERE household_id = ? AND iban_hash IS NOT NULL', hid)).map(a => [a.iban_hash, a]));
     // Withdrawals from savings and transfers between current accounts are giroconti;
     // deposits into a savings account are savings expenses.
@@ -415,7 +418,7 @@ export function installBank(app, { db, one, all, run, atomic, fail, getSession }
     // Movements inside a savings account (purchases, interest) never enter the budget.
     const rows = await all(`SELECT m.*, c.user_id, a.visibility, a.created_at AS linked_at FROM bank_movements m JOIN bank_accounts a ON a.id = m.account_id JOIN bank_connections c ON c.id = a.connection_id
       WHERE m.household_id = ? AND m.status = 'stored' AND a.savings = 0 AND a.import_from IS NOT NULL AND m.date >= a.import_from ORDER BY m.date, m.external_id`, hid);
-    if (!rows.length) return linkEarlierSalaries(hid);
+    if (!rows.length) { await linkEarlierSalaries(hid); return reconciled; }
     const categories = await all('SELECT id FROM categories WHERE household_id = ? ORDER BY position', hid);
     for (const movement of rows) {
       if (movement.counterparty_hash && isTransfer(movement)) {
@@ -445,6 +448,7 @@ export function installBank(app, { db, one, all, run, atomic, fail, getSession }
           await run('UPDATE recurring_occurrences SET overridden = 1 WHERE id = ?', best.occurrence_id);
           if (payer) await run('INSERT INTO salary_payers VALUES (?, ?) ON CONFLICT(rule_id) DO UPDATE SET payer_key = excluded.payer_key', best.rule_id, payer);
           await run("UPDATE bank_movements SET status = 'matched', transaction_id = ? WHERE id = ?", best.id, movement.id);
+          reconciled.push({ accountId: movement.account_id, month: best.date.slice(0, 7) });
           continue;
         }
       }
@@ -470,7 +474,37 @@ export function installBank(app, { db, one, all, run, atomic, fail, getSession }
       if (savings && !earlier && (!match || (await one('SELECT category_id FROM transactions WHERE id = ?', transactionId))?.category_id === savingsCategory(categories))) await allocateSavings(transactionId, hid);
     }
     await linkEarlierSalaries(hid);
+    return reconciled;
   }
+  // Net (income minus expenses) of the records that move the real balance of a
+  // month: from the anchor day (or the 1st) to the month's end, those already
+  // due and those linked to a bank movement. Private ones count only here, summed.
+  async function countedNet(hid, month, from, today) {
+    const start = from < `${month}-01` ? from : `${month}-01`;
+    const row = await one(`SELECT COALESCE(SUM(CASE WHEN t.kind = 'income' THEN t.amount ELSE -t.amount END), 0) AS net FROM transactions t
+      WHERE t.household_id = ? AND t.date >= ? AND t.date <= ? AND (t.date <= ? OR EXISTS (SELECT 1 FROM bank_movements b WHERE b.transaction_id = t.id))`, hid, start, `${month}-31`, today);
+    return Number(row.net);
+  }
+  async function currentTotal(hid) {
+    const row = await one("SELECT COALESCE(SUM(balance), 0) AS total FROM bank_accounts WHERE household_id = ? AND currency = 'EUR' AND savings = 0 AND balance IS NOT NULL", hid);
+    return Number(row.total);
+  }
+  // A reconciled salary of this month (or the next, credited early) anchors that
+  // month's balance to the real one just read; the latest reconciliation wins.
+  async function anchorBalance(hid, reconciled, freshAccounts) {
+    const today = romeToday(clock());
+    const months = [...new Set(reconciled.filter(r => freshAccounts.has(r.accountId) && r.month >= today.slice(0, 7)).map(r => r.month))];
+    if (!months.length) return;
+    const balance = await currentTotal(hid);
+    for (const month of months) {
+      await run(`INSERT INTO balance_anchors VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(household_id, month)
+        DO UPDATE SET anchored_on = excluded.anchored_on, balance = excluded.balance, base = excluded.base, created_at = excluded.created_at`,
+        hid, month, today, balance, await countedNet(hid, month, today, today), now());
+    }
+  }
+  // Accounts added, removed or moved between current and savings change what the
+  // real balance adds up: the anchors wait for the next reconciled salary.
+  const forgetAnchors = hid => run('DELETE FROM balance_anchors WHERE household_id = ?', hid);
   // Salaries credited before a recurring income started (imported history) join
   // that rule as corrected occurrences of their own month, with the same salary
   // rules as the planned matches, so those months have a budget base too.
@@ -628,8 +662,9 @@ export function installBank(app, { db, one, all, run, atomic, fail, getSession }
         await run('INSERT INTO bank_exclusion_cleanups VALUES (?, ?, ?) ON CONFLICT(exclusion_id) DO NOTHING', exclusion.id, connection.household_id, now());
       }
       await run("UPDATE bank_connections SET status = 'active', last_sync_at = ?, last_error = NULL WHERE id = ?", now(), connection.id);
-      await importPending(connection.household_id);
+      const reconciled = await importPending(connection.household_id);
       await reconcileSavings(connection.household_id);
+      await anchorBalance(connection.household_id, reconciled, new Set(fetched.filter(f => f.balance).map(f => f.account.id)));
     });
     return null;
   }
@@ -670,10 +705,13 @@ export function installBank(app, { db, one, all, run, atomic, fail, getSession }
             WHERE a.household_id = ? AND c.user_id = ? AND a.iban_hash = ? AND a.connection_id <> ?`, request.household_id, request.user_id, hashValue, connectionId);
           if (existing) await run('UPDATE bank_accounts SET connection_id = ?, provider_uid = ? WHERE id = ?', connectionId, account.uid, existing.id);
           // New accounts are current accounts; their owner marks the savings ones.
-          else await run(`INSERT INTO bank_accounts (id, household_id, connection_id, provider_uid, name, iban_hash, iban_last4, currency, visibility, import_from, created_at, savings)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(connection_id, provider_uid) DO NOTHING`,
-            randomUUID(), request.household_id, connectionId, account.uid, account.name, hashValue, normalizeIban(account.iban)?.slice(-4) || null, account.currency,
-            request.visibility, importStart(now()), now(), 0);
+          else {
+            await run(`INSERT INTO bank_accounts (id, household_id, connection_id, provider_uid, name, iban_hash, iban_last4, currency, visibility, import_from, created_at, savings)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(connection_id, provider_uid) DO NOTHING`,
+              randomUUID(), request.household_id, connectionId, account.uid, account.name, hashValue, normalizeIban(account.iban)?.slice(-4) || null, account.currency,
+              request.visibility, importStart(now()), now(), 0);
+            await forgetAnchors(request.household_id);
+          }
         }
         await purgeCards(request.household_id);
         const empty = await all(`SELECT id, session_secret FROM bank_connections c WHERE c.user_id = ? AND c.id <> ? AND NOT EXISTS (SELECT 1 FROM bank_accounts a WHERE a.connection_id = c.id)`, request.user_id, connectionId);
@@ -786,6 +824,7 @@ export function installBank(app, { db, one, all, run, atomic, fail, getSession }
         await atomic(async () => {
           await run('DELETE FROM bank_account_exclusions WHERE connection_id = ? AND user_id = ?', connection.id, req.user.id);
           await run('DELETE FROM bank_connections WHERE id = ? AND user_id = ?', connection.id, req.user.id);
+          await forgetAnchors(req.user.household_id);
         });
         await endRemote(connection.session_secret ? [connection.session_secret] : []);
         res.json({ ok: true });
@@ -809,6 +848,7 @@ export function installBank(app, { db, one, all, run, atomic, fail, getSession }
             }
           }
           if (savings !== undefined && !!account.savings !== savings) {
+            await forgetAnchors(hid);
             await run('UPDATE bank_accounts SET savings = ?, import_from = ? WHERE id = ?', savings ? 1 : 0, account.import_from || monthStart(), account.id);
             await run(`INSERT INTO savings_destinations VALUES (?, ?, ?, ?, NULL, ?, ?) ON CONFLICT(household_id, destination_key) DO UPDATE SET enabled = excluded.enabled`,
               randomUUID(), hid, `account:${account.id}`, account.name, savings ? 1 : 0, now());
@@ -843,6 +883,14 @@ export function installBank(app, { db, one, all, run, atomic, fail, getSession }
         });
         res.json({ ok: true });
       });
+    },
+    // The month's balance from the real one read at its salary: the anchor's balance
+    // plus what the counted records moved since then. Null for months without one.
+    async balanceAnchor(hid, month) {
+      const anchor = await one('SELECT anchored_on, balance, base FROM balance_anchors WHERE household_id = ? AND month = ?', hid, month);
+      if (!anchor) return null;
+      const counted = await countedNet(hid, month, anchor.anchored_on, romeToday(clock()));
+      return { date: anchor.anchored_on, amount: Number(anchor.balance) + counted - Number(anchor.base) };
     },
     // Movements of the selected month (with their category) and every bank expense
     // still to classify, whatever its month. Others' private movements stay hidden.

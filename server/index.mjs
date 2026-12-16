@@ -12,6 +12,8 @@ const instance = createApp({
   distDir: path.join(root, 'dist'),
   automaticBackups: process.env.AUTO_BACKUPS !== '0',
   backupDir: process.env.BACKUP_DIR ? path.resolve(process.env.BACKUP_DIR) : undefined,
+  // Only the browser tests raise it: they register a new family per test from one address.
+  ...(process.env.AUTH_ATTEMPT_LIMIT ? { authAttempts: Number(process.env.AUTH_ATTEMPT_LIMIT) } : {}),
 });
 instance.backups.start();
 if (instance.bank.configured) {

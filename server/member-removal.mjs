@@ -48,6 +48,8 @@ export async function detachMember(run, id, adminId) {
   await run('DELETE FROM push_subscriptions WHERE user_id = ?', id);
   await run('DELETE FROM notification_preferences WHERE user_id = ?', id);
   await run('DELETE FROM notification_log WHERE user_id = ?', id);
+  // The family balance no longer adds up the member's accounts: it waits for the next salary.
+  await run('DELETE FROM balance_anchors WHERE household_id IN (SELECT a.household_id FROM bank_accounts a JOIN bank_connections c ON c.id = a.connection_id WHERE c.user_id = ?)', id);
   await run('DELETE FROM bank_connections WHERE user_id = ?', id);
   // Private records keep counting in the budget without revealing their details.
   await run("UPDATE transactions SET description = 'Movimento bancario privato' WHERE id IN (SELECT transaction_id FROM private_transactions WHERE owner_id = ?)", id);

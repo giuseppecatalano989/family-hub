@@ -369,3 +369,5 @@
 .place-note{display:block;margin-top:6px;font-size:12px;font-weight:400;color:var(--muted);white-space:normal}
 
 .place-attribution{display:block;margin-top:6px;font-family:Arial,sans-serif;font-size:12px;font-weight:500;color:#5f6368;text-align:right}
+
+.bank-browser-note{display:flex;align-items:flex-start;gap:10px;margin:0 0 20px;padding:13px 15px;border-radius:8px;background:#fff6e3;border:1px solid #f1e2bf;color:#7d6231;font-size:12.58px;line-height:1.7}.bank-browser-note>svg{flex-shrink:0;margin-top:3px}.bank-browser-note p{margin:0}.bank-browser-note strong{display:block;font-weight:600}.bank-browser-note span{font-weight:600;overflow-wrap:anywhere}

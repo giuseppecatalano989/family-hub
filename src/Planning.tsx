@@ -1,14 +1,15 @@
 import { useState, type FormEvent } from 'react';
 import { Pencil, Pause, Trash2, Wallet, ArrowUpRight, Search, Download } from 'lucide-react';
 import { Empty, Modal, SectionHeading } from './components';
-import { money, parseMoney, toInput, totals, localDate } from './finance';
+import { money, monthBalance, parseMoney, toInput, totals, localDate } from './finance';
 import { MonthComparison, TransactionRow, type Dialog } from './pages';
 import type { FamilyState, Transaction } from './types';
 
 type Props = { data: FamilyState; open: (dialog: Dialog) => void; act: (path: string, method: string, body?: unknown) => Promise<void>; busy: boolean; month: string };
 function Ledger({ data, open, act, busy, month, kind }: Props & { kind: 'income' | 'expense' }) {
   const [search, setSearch] = useState(''); const [category, setCategory] = useState('all');
-  const { income, expense, balance } = totals(data.transactions);
+  const { income, expense } = totals(data.transactions);
+  const balance = monthBalance(data);
   const rules = data.recurring.filter(r => r.kind === kind);
   const records = data.transactions.filter(t => t.kind === kind && (category === 'all' || (category === 'none' ? !t.category_id : t.category_id === category)) && `${t.description} ${t.author}`.toLocaleLowerCase('it').includes(search.toLocaleLowerCase('it')));
   const incoming = kind === 'income';

@@ -4,7 +4,7 @@ import { Empty, Modal, Progress, SectionHeading } from './components';
 import { AdvisorCard } from './Advisor';
 import { AssistantCard, type AssistantChat } from './Assistant';
 import { calendarCaption } from './Calendar';
-import { allocateBudget, budgetBase, budgetIncome, monthCategories, localDate, money, readableDate, totals } from './finance';
+import { allocateBudget, budgetBase, budgetIncome, monthBalance, monthCategories, localDate, money, readableDate, totals } from './finance';
 import type { DashboardCard, FamilyState, MonthSummary, Transaction, Goal, Note, Meal, RecurringRule, WasteSchedule, Deadline, CalendarEvent } from './types';
 
 export type Page = 'assistant' | 'settings' | 'waste' | 'calendar' | 'incomes' | 'expenses' | 'account' | 'overview' | 'budget' | 'goals' | 'shopping' | 'notes' | 'bills' | 'meals';
@@ -51,7 +51,8 @@ function DashboardPanel({ title, page, action, navigate, className = '', childre
 }
 
 export function Overview({ data, open, navigate, act, busy, chat, mutate }: Props) {
-  const { income, expense, balance } = totals(data.transactions);
+  const { income, expense } = totals(data.transactions);
+  const balance = monthBalance(data);
   const base = budgetBase(data);
   const budgets = allocateBudget(base, monthCategories(data));
   const pending = data.shopping.filter(s => !s.checked);
@@ -68,7 +69,7 @@ export function Overview({ data, open, navigate, act, busy, chat, mutate }: Prop
   const cards: Record<DashboardCard, ReactNode> = {
     income: <button type="button" className="stat-card dashboard-stat" aria-label="Entrate del mese: vai alle entrate" onClick={() => navigate('incomes')}><div className="stat-label">Entrate del mese<span className="stat-icon mint"><ArrowDownLeft size={19} /></span></div><strong>{money(income)}</strong><span className="stat-caption">{data.transactions.filter(t => t.kind === 'income').length} {data.transactions.filter(t => t.kind === 'income').length === 1 ? 'entrata registrata' : 'entrate registrate'}</span></button>,
     expense: <button type="button" className="stat-card dashboard-stat" aria-label="Uscite del mese: vai alle uscite" onClick={() => navigate('expenses')}><div className="stat-label">Uscite del mese<span className="stat-icon amber"><ArrowUpRight size={19} /></span></div><strong>{money(expense)}</strong><span className="stat-caption">{data.transactions.filter(t => t.kind === 'expense').length} {data.transactions.filter(t => t.kind === 'expense').length === 1 ? 'uscita registrata' : 'uscite registrate'}</span></button>,
-    balance: <button type="button" className="stat-card balance-card dashboard-stat" aria-label="Saldo del mese: vai alla ripartizione budget" onClick={() => navigate('budget')}><div className="stat-label">Saldo del mese<span className="stat-icon"><Wallet size={19} /></span></div><strong className={balance < 0 ? 'negative' : ''}>{money(balance)}</strong><span className="stat-caption">Entrate meno uscite registrate</span>{data.preferences.showBankBalance && data.bank.accounts.some(a => !a.savings) && <span className="stat-caption bank-today">Oggi sui conti: <b className={data.bank.total < 0 ? 'negative' : ''}>{money(data.bank.total)}</b></span>}</button>,
+    balance: <button type="button" className="stat-card balance-card dashboard-stat" aria-label="Saldo del mese: vai alla ripartizione budget" onClick={() => navigate('budget')}><div className="stat-label">Saldo del mese<span className="stat-icon"><Wallet size={19} /></span></div><strong className={balance < 0 ? 'negative' : ''}>{money(balance)}</strong><span className="stat-caption">{data.balanceAnchor ? `Dal saldo dei conti del ${readableDate(data.balanceAnchor.date)}, con i movimenti successivi` : 'Entrate meno uscite registrate'}</span>{data.preferences.showBankBalance && data.bank.accounts.some(a => !a.savings) && <span className="stat-caption bank-today">Oggi sui conti: <b className={data.bank.total < 0 ? 'negative' : ''}>{money(data.bank.total)}</b></span>}</button>,
     savings: <button type="button" className="stat-card dashboard-stat" aria-label="Risparmi per gli obiettivi: vai agli obiettivi" onClick={() => navigate('goals')}><div className="stat-label">Risparmi per gli obiettivi<span className="stat-icon lavender"><PiggyBank size={19} /></span></div>{/* With a linked savings account the card shows its real balance. */}{data.bank.accounts.some(a => a.savings) ? <><strong className={data.bank.savingsTotal < 0 ? 'negative' : ''}>{money(data.bank.savingsTotal)}</strong><span className="stat-caption">Saldo dei conti risparmio</span></> : <><strong>{money(data.goals.reduce((sum, g) => sum + g.saved, 0))}</strong><span className="stat-caption">{activeGoals.length} progetti in corso · tutti i periodi</span></>}</button>,
     spending: <DashboardPanel title="Dove vanno le nostre uscite" page="budget" action="Vedi budget" navigate={navigate} className="spending-panel"><div className="spending-body"><div className="donut" style={{ background: expense ? `conic-gradient(${segments.join(', ')})` : '#edf0ec' }} role="img" aria-label={`Uscite per categoria: ${data.categories.map(c => `${c.name} ${money(spentByCategory(data, c.id))}`).join(', ')}${unclassified > 0 ? `, Da classificare ${money(unclassified)}` : ''}`}><div><span>Totale uscite</span><strong>{money(expense)}</strong><small>questo mese</small></div></div><div className="spending-legend">{data.categories.map(c => {
     const spent = spentByCategory(data, c.id); const limit = budgets[c.id];

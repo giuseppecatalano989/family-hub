@@ -3,6 +3,8 @@ export type PushSupport = 'ready' | 'unsupported' | 'install' | 'denied';
 
 const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = () => window.matchMedia?.('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+// The app added to the Home screen of an iPhone or iPad keeps cookies apart from Safari.
+export const iosHomeScreenApp = () => isIos() && standalone();
 
 export function pushSupport(): PushSupport {
   // On iPhone and iPad notifications work only from the app added to the Home screen.
