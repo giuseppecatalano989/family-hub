@@ -9,14 +9,15 @@ export const BUDGET_PRESETS = [
   { key: 'balanced', name: 'Equilibrata', description: 'Un equilibrio tra quotidianità, piaceri e progetti.', percentages: [35, 15, 10, 5, 15, 20] },
   { key: 'leisure', name: 'Svago', description: 'Più spazio al tempo libero, mantenendo un risparmio.', percentages: [30, 15, 10, 5, 30, 10] },
 ];
-export const currentMonth = (time = Date.now()) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit' }).format(new Date(time));
+export const romeMonthOf = (time = Date.now()) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit' }).format(new Date(time));
 function nextMonth(value) {
   const [year, month] = value.split('-').map(Number);
   return `${year + (month === 12 ? 1 : 0)}-${String(month === 12 ? 1 : month + 1).padStart(2, '0')}`;
 }
 export function installPlanning(app, { db, one, all, run, atomic, owned, fail, text, cents, now, clock = Date.now }) {
-  // Recurring occurrences follow the app clock, like the budget split below.
-  const thisMonth = () => currentMonth(clock());
+  // The Rome month follows the app clock, so recurring catch-up and budget
+  // versions agree with the rest of the server (and with tests).
+  const currentMonth = () => romeMonthOf(clock());
   if (!db.cloud) db.exec(PLANNING_SCHEMA);
   function month(value) {
     if (typeof value !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(value) || value < '1900-01' || value > '2199-12') fail('Mese non valido.');
@@ -50,8 +51,8 @@ export function installPlanning(app, { db, one, all, run, atomic, owned, fail, t
       // Catch up through today. A selected future month is a separate planned
       // occurrence, without generating every intermediate future month.
       const periods = [];
-      for (let period = rule.start_month; period <= thisMonth(); period = nextMonth(period)) periods.push(period);
-      if (target > thisMonth() && target >= rule.start_month) periods.push(target);
+      for (let period = rule.start_month; period <= currentMonth(); period = nextMonth(period)) periods.push(period);
+      if (target > currentMonth() && target >= rule.start_month) periods.push(target);
       if (refreshFrom) for (const period of existing.keys()) if (period >= refreshFrom && !periods.includes(period)) periods.push(period);
       for (const period of periods) {
         const version = versionFor(history, period); const occurrence = existing.get(period);
@@ -72,17 +73,17 @@ export function installPlanning(app, { db, one, all, run, atomic, owned, fail, t
       }
     }
   }
-  async function materialize(hid, target = thisMonth()) { await atomic(() => generate(hid, month(target))); }
+  async function materialize(hid, target = currentMonth()) { await atomic(() => generate(hid, month(target))); }
   app.post('/api/recurring', async (req, res) => {
     if (!['income', 'expense'].includes(req.body.kind)) fail('Tipo di movimento non valido.');
     const rule = { id: randomUUID(), household_id: req.user.household_id, kind: req.body.kind, start_month: month(req.body.startMonth), author_id: req.user.id };
     // Bound accidental historical imports; older transactions remain manual.
-    if (Number(thisMonth().slice(0, 4)) * 12 + Number(thisMonth().slice(5)) - (Number(rule.start_month.slice(0, 4)) * 12 + Number(rule.start_month.slice(5))) > 120) fail('Una ricorrenza può iniziare al massimo dieci anni fa.');
+    if (Number(currentMonth().slice(0, 4)) * 12 + Number(currentMonth().slice(5)) - (Number(rule.start_month.slice(0, 4)) * 12 + Number(rule.start_month.slice(5))) > 120) fail('Una ricorrenza può iniziare al massimo dieci anni fa.');
     const input = await revision({ ...req.body, effectiveMonth: rule.start_month }, rule);
     await atomic(async () => {
       if ((await one('SELECT COUNT(*) AS count FROM recurring_rules WHERE household_id = ?', rule.household_id)).count >= 100) fail('Puoi gestire fino a 100 ricorrenze per famiglia.');
       await run('INSERT INTO recurring_rules VALUES (?, ?, ?, ?, ?, ?)', rule.id, rule.household_id, rule.kind, rule.start_month, rule.author_id, now());
-      await saveRevision(rule, input); await generate(rule.household_id, thisMonth());
+      await saveRevision(rule, input); await generate(rule.household_id, currentMonth());
     });
     res.status(201).json({ id: rule.id });
   });
@@ -90,7 +91,7 @@ export function installPlanning(app, { db, one, all, run, atomic, owned, fail, t
     await atomic(async () => {
       const rule = await owned('recurring_rules', req.params.id, req.user);
       const input = await revision(req.body, rule);
-      await saveRevision(rule, input); await generate(rule.household_id, thisMonth(), input.effective);
+      await saveRevision(rule, input); await generate(rule.household_id, currentMonth(), input.effective);
     });
     res.json({ ok: true });
   });
@@ -112,14 +113,14 @@ export function installPlanning(app, { db, one, all, run, atomic, owned, fail, t
       if (effective < rule.start_month) fail('La sospensione deve seguire il mese iniziale.');
       const previous = await one('SELECT * FROM recurring_versions WHERE rule_id = ? AND effective_month <= ? ORDER BY effective_month DESC LIMIT 1', rule.id, effective);
       await saveRevision(rule, { ...previous, effective, category: previous.category_id, end: null, enabled: 0 });
-      await generate(rule.household_id, thisMonth(), effective);
+      await generate(rule.household_id, currentMonth(), effective);
     });
     res.json({ ok: true });
   });
   // Each month keeps the split in force when it closed: a change is saved for the
   // current month (the last change of a month wins) and the split used until
   // then becomes the one of every earlier month without its own.
-  const romeMonth = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit' }).format(new Date(clock()));
+  const romeMonth = currentMonth;
   const splitOf = async hid => JSON.stringify(Object.fromEntries((await all('SELECT id, percentage FROM categories WHERE household_id = ? ORDER BY position', hid)).map(c => [c.id, c.percentage])));
   async function changeSplit(hid, update) {
     await run("INSERT INTO budget_versions VALUES (?, '1900-01', ?) ON CONFLICT(household_id, effective_month) DO NOTHING", hid, await splitOf(hid));
