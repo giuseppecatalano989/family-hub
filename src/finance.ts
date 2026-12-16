@@ -1,4 +1,4 @@
-import type { Category, Transaction } from './types.ts';
+import type { Category, FamilyState, Transaction } from './types.ts';
 
 export const money = (cents: number) => new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR', useGrouping: true }).format(cents / 100);
 export function parseMoney(value: string): number {
@@ -16,6 +16,11 @@ export function totals(transactions: Transaction[]) {
   const income = transactions.filter(t => t.kind === 'income').reduce((sum, t) => sum + t.amount, 0);
   const expense = transactions.filter(t => t.kind === 'expense').reduce((sum, t) => sum + t.amount, 0);
   return { income, expense, balance: income - expense };
+}
+// From the salary reconciled with the bank, the month's balance starts from the
+// real balance of the current accounts and moves with the later records.
+export function monthBalance(data: Pick<FamilyState, 'transactions' | 'balanceAnchor'>) {
+  return data.balanceAnchor ? data.balanceAnchor.amount : totals(data.transactions).balance;
 }
 // Only recurring incomes (salaries and incomes set as recurring) fund the budget;
 // one-off incomes stay in Entrate and in the monthly balance.

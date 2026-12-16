@@ -260,8 +260,15 @@ export const BANK_SCHEMA = `
   CREATE TABLE IF NOT EXISTS private_transactions (
     transaction_id TEXT PRIMARY KEY REFERENCES transactions(id) ON DELETE CASCADE, owner_id TEXT NOT NULL REFERENCES users(id)
   );
+  -- Real balance of the current accounts read when a salary was reconciled: the
+  -- month's balance starts from it (balance) and moves with the records counted
+  -- since then (base is their net at that moment). Integer cents.
+  CREATE TABLE IF NOT EXISTS balance_anchors (
+    household_id TEXT NOT NULL REFERENCES households(id), month TEXT NOT NULL, anchored_on TEXT NOT NULL,
+    balance BIGINT NOT NULL, base BIGINT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(household_id, month)
+  );
 `;
-TABLES.push('user_preferences', 'dashboard_preferences', 'bank_connections', 'bank_accounts', 'bank_account_exclusions', 'bank_exclusion_cleanups', 'bank_movements', 'savings_destinations', 'savings_contributions', 'goal_plans', 'savings_settings', 'savings_allocations', 'salary_payers', 'private_transactions', 'savings_balance_allocations', 'bank_rate_limits');
+TABLES.push('user_preferences', 'dashboard_preferences', 'bank_connections', 'bank_accounts', 'bank_account_exclusions', 'bank_exclusion_cleanups', 'bank_movements', 'savings_destinations', 'savings_contributions', 'goal_plans', 'savings_settings', 'savings_allocations', 'salary_payers', 'private_transactions', 'savings_balance_allocations', 'bank_rate_limits', 'balance_anchors');
 // Push notifications: per-device subscriptions, per-account choices, a log that
 // sends each notice once, and the VAPID keys when they are not set in the environment.
 export const NOTIFICATION_SCHEMA = `

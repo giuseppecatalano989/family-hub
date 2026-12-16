@@ -440,6 +440,7 @@ export function createApp({ dataDir, production = false, trustProxy = false, dis
                 ...await workflows.state(req.user, month, req.query.week),
                 backups: req.user.role === 'admin' ? await backups.status() : null,
                 bank: await bank.state(req.user),
+                balanceAnchor: await bank.balanceAnchor(hid, month),
                 notifications: await notifications.state(req.user),
                 preferences: { showBankBalance: !!(await one('SELECT show_bank_balance FROM user_preferences WHERE user_id = ?', req.user.id))?.show_bank_balance, ...dashboardPreferences(await one('SELECT quick_actions, cards FROM dashboard_preferences WHERE user_id = ?', req.user.id)) },
                 household: await one('SELECT id, name FROM households WHERE id = ?', hid),

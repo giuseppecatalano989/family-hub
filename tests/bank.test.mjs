@@ -338,6 +338,58 @@ test('planned salaries silently become real only with salary credits, never with
   assert.equal((await state(alice, '2026-11')).transactions.some(t => t.amount === 179999), false);
 });
 
+test('a reconciled salary anchors the month balance to the real one, then it moves with the records', async () => {
+  let now = NOW;
+  await start({ bankProvider: provider, clock: () => now });
+  const { alice, bob } = await family();
+  const categoryId = (await state(alice)).categories[0].id;
+  assert.equal((await request('/recurring', { method: 'POST', session: alice, body: { kind: 'income', name: 'Stipendio Alice', amount: 200000, day: 1, startMonth: '2026-10', enabled: true } })).status, 201);
+  assert.equal((await request('/recurring', { method: 'POST', session: alice, body: { kind: 'expense', name: 'Affitto', amount: 70000, day: 20, categoryId, startMonth: '2026-10', enabled: true } })).status, 201);
+  let data = await state(alice);
+  assert.equal(data.balanceAnchor, null, 'without a reconciled salary the balance is income minus expenses');
+
+  provider.data.transactions = { 'uid-a': [
+    tx('s1', '2100.00', 'CRDT', '2026-10-01', { debtor: { name: 'Azienda Srl' }, remittance_information: ['Stipendio ottobre'] }),
+    tx('e1', '60.00', 'DBIT', '2026-10-08', { creditor: { name: 'Negozio Vario' } }),
+  ] };
+  await link(alice, 'alice', 'shared');
+  data = await state(alice);
+  assert.deepEqual(data.balanceAnchor, { date: '2026-10-15', amount: 145055 }, 'the real balance read at the reconciliation');
+  assert.equal(data.transactions.reduce((sum, t) => sum + (t.kind === 'income' ? t.amount : -t.amount), 0), 210000 - 6000 - 70000, 'the records alone tell another story');
+  assert.deepEqual((await state(bob)).balanceAnchor, data.balanceAnchor, 'the whole family sees it');
+  assert.equal((await state(alice, '2026-09')).balanceAnchor, null);
+
+  // Later records move it; the planned rent counts from its day, once even when the bank pays it.
+  assert.equal((await request('/transactions', { method: 'POST', session: bob, body: { kind: 'expense', amount: 2500, categoryId, description: 'Mercato', date: '2026-10-15' } })).status, 201);
+  assert.equal((await state(alice)).balanceAnchor.amount, 142555);
+  now = Date.parse('2026-10-21T10:00:00Z');
+  assert.equal((await state(alice)).balanceAnchor.amount, 72555);
+  provider.data.transactions['uid-a'].push(tx('e2', '700.00', 'DBIT', '2026-10-20', { creditor: { name: 'Proprietario' } }));
+  provider.data.balances['uid-a'] = [{ balance_type: 'ITAV', balance_amount: { amount: '745.55', currency: 'EUR' } }];
+  instance.db.prepare('UPDATE bank_connections SET last_attempt_at = NULL').run();
+  assert.equal((await request('/bank/refresh', { method: 'POST', session: alice })).status, 200);
+  data = await state(alice);
+  assert.equal(data.transactions.filter(t => t.amount === 70000).length, 1, 'the bank payment is linked to the planned rent');
+  assert.deepEqual(data.balanceAnchor, { date: '2026-10-15', amount: 72555 }, 'no salary, no new anchor');
+
+  // The next salary anchors its own month again; the closed month keeps its own.
+  now = Date.parse('2026-11-02T10:00:00Z');
+  provider.data.transactions['uid-a'].push(tx('s2', '2100.00', 'CRDT', '2026-11-02', { debtor: { name: 'Azienda Srl' }, remittance_information: ['Stipendio novembre'] }));
+  provider.data.balances['uid-a'] = [{ balance_type: 'ITAV', balance_amount: { amount: '2830.00', currency: 'EUR' } }];
+  await state(alice, '2026-11');
+  instance.db.prepare('UPDATE bank_connections SET last_attempt_at = NULL').run();
+  assert.equal((await request('/bank/refresh', { method: 'POST', session: alice })).status, 200);
+  assert.deepEqual((await state(alice, '2026-11')).balanceAnchor, { date: '2026-11-02', amount: 283000 });
+  assert.deepEqual((await state(alice)).balanceAnchor, { date: '2026-10-15', amount: 72555 });
+  const backup = unzipSync(new Uint8Array(await (await request('/backups/export', { session: alice })).arrayBuffer()));
+  assert.equal(JSON.parse(Buffer.from(backup['casa.json']).toString('utf8')).data.balance_anchors.length, 2, 'the family archive keeps the anchors');
+
+  // Unlinking the bank changes what the balance adds up: back to the records.
+  const connection = (await state(alice)).bank.connections[0];
+  assert.equal((await request(`/bank/connections/${connection.id}`, { method: 'DELETE', session: alice })).status, 200);
+  assert.equal((await state(alice, '2026-11')).balanceAnchor, null);
+});
+
 test('a known employer replaces the planned salary even with a bonus month', async () => {
   await start({ bankProvider: provider });
   const { alice } = await family();
