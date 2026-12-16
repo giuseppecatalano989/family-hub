@@ -24,7 +24,9 @@ import { installAssistant, anthropicAssistant } from './assistant.mjs';
 import { installPlaces, googlePlaces } from './places.mjs';
 const MAX_CENTS = 1000000000;
 const COLORS = ['mint', 'amber', 'blue', 'rose', 'neutral'];
-const SESSION_MS = 14 * 86400000;
+// Sessions last a year from their last use, so regular users stay signed in.
+const SESSION_MS = 365 * 86400000;
+const SESSION_RENEW_MS = 86400000;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const now = () => new Date().toISOString();
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
@@ -177,25 +179,39 @@ export function createApp({ dataDir, production = false, trustProxy = false, dis
         }
         next();
     });
-    async function getSession(req) {
+    const sessionNow = () => clock ? clock() : Date.now();
+    const sessionCookie = (req, res, token, maxAge) => res.cookie('casa_session', token, { httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge, path: '/' });
+    const sessionToken = req => {
         const token = (req.headers.cookie || '').split(';').map(s => s.trim()).find(s => s.startsWith('casa_session='))?.slice(13);
-        if (!token || !/^[a-f0-9]{64}$/.test(token))
-            return null;
-        return await one(`SELECT s.token_hash, s.csrf, u.id, u.name, u.email, u.role, u.household_id FROM sessions s
-      JOIN users u ON s.user_id = u.id WHERE s.token_hash = ? AND s.expires > ?`, hash(token), Date.now());
+        return token && /^[a-f0-9]{64}$/.test(token) ? token : null;
+    };
+    async function getSession(req) {
+        const token = sessionToken(req);
+        if (!token) return null;
+        return await one(`SELECT s.token_hash, s.csrf, s.expires, u.id, u.name, u.email, u.role, u.household_id FROM sessions s
+      JOIN users u ON s.user_id = u.id WHERE s.token_hash = ? AND s.expires > ?`, hash(token), sessionNow());
+    }
+    // Extends an active session (at most once a day) and its cookie.
+    async function renewSession(req, res, session) {
+        const now = sessionNow();
+        if (Number(session.expires) > now + SESSION_MS - SESSION_RENEW_MS) return;
+        const token = sessionToken(req);
+        await run('UPDATE sessions SET expires = ? WHERE token_hash = ?', now + SESSION_MS, session.token_hash);
+        sessionCookie(req, res, token, SESSION_MS);
     }
     function publicUser(user) { return { id: user.id, name: user.name, email: user.email, role: user.role, householdId: user.household_id }; }
     async function issueSession(req, res, user) {
-        const token = randomBytes(32).toString('hex');
-        const csrf = randomBytes(24).toString('hex');
-        await run('DELETE FROM sessions WHERE expires <= ?', Date.now());
-        await run('INSERT INTO sessions VALUES (?, ?, ?, ?)', hash(token), user.id, csrf, Date.now() + SESSION_MS);
-        res.cookie('casa_session', token, { httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: SESSION_MS, path: '/' });
+        const token = randomBytes(32).toString('hex'); const csrf = randomBytes(24).toString('hex');
+        const now = sessionNow();
+        await run('DELETE FROM sessions WHERE expires <= ?', now);
+        await run('INSERT INTO sessions VALUES (?, ?, ?, ?)', hash(token), user.id, csrf, now + SESSION_MS);
+        sessionCookie(req, res, token, SESSION_MS);
         return { user: publicUser(user), csrf };
     }
     app.get('/api/health', async (req, res) => { await one('SELECT 1'); res.json({ status: 'ok' }); });
     app.get('/api/session', async (req, res) => {
         const session = await getSession(req);
+        if (session) await renewSession(req, res, session);
         res.json(session ? { user: publicUser(session), csrf: session.csrf } : { user: null });
     });
     const attempts = new Map();
@@ -273,6 +289,7 @@ export function createApp({ dataDir, production = false, trustProxy = false, dis
         req.user = session;
         if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.get('x-csrf-token') !== session.csrf)
             return res.status(403).json({ error: 'Sessione non valida. Aggiorna la pagina.' });
+        await renewSession(req, res, session);
         next();
     });
     // Registered after sign-in so that changes know who made them.
