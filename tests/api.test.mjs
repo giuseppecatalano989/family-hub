@@ -64,6 +64,43 @@ test('registration, login, secure cookie flags and logout persist server-side se
   assert.equal((await request('/state?month=2026-10', { session: owner })).status, 401);
 });
 
+test('sessions renew while in use and expire only after a year without use', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'casa-session-'));
+  let now = Date.parse('2026-01-10T10:00:00Z');
+  const local = createApp({ dataDir: dir, clock: () => now });
+  const listener = local.app.listen(0, '127.0.0.1');
+  await new Promise(resolve => listener.once('listening', resolve));
+  const url = `http://127.0.0.1:${listener.address().port}/api`;
+  const call = (route, { method = 'GET', body, session } = {}) => fetch(url + route, { method, headers: { 'content-type': 'application/json', 'x-requested-with': 'Casa', ...(session ? { cookie: session.cookie, 'x-csrf-token': session.csrf } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  try {
+    const registered = await call('/auth/register', { method: 'POST', body: { name: 'Alice', email: 'alice@example.it', password: 'password-test-123', householdName: 'Casa Rossi' } });
+    assert.equal(registered.status, 201);
+    assert.match(registered.headers.get('set-cookie'), /Max-Age=31536000/);
+    const session = { cookie: registered.headers.get('set-cookie').split(';')[0], csrf: (await registered.json()).csrf };
+    const day = 86400000;
+    // Same day: no renewal is written.
+    const early = await call('/session', { session });
+    assert.equal((await early.json()).user.email, 'alice@example.it');
+    assert.equal(early.headers.get('set-cookie'), null);
+    // Used every few months for two years: always still signed in.
+    for (let step = 0; step < 8; step++) {
+      now += 90 * day;
+      const response = await call('/state?month=2026-10', { session });
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('set-cookie'), /casa_session=[a-f0-9]{64}; Max-Age=31536000/);
+    }
+    const session2 = await call('/session', { session });
+    assert.equal((await session2.json()).user.email, 'alice@example.it');
+    // Unused for more than a year: expired.
+    now += 366 * day;
+    assert.equal((await call('/state?month=2026-10', { session })).status, 401);
+    assert.deepEqual(await (await call('/session', { session })).json(), { user: null });
+  } finally {
+    await new Promise(resolve => listener.close(resolve));
+    local.close(); rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('invited members share updates; a separate family cannot read or modify them', async () => {
   const owner = await register();
   const invitation = await (await request('/invitation', { method: 'POST', session: owner })).json();
